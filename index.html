@@ -216,7 +216,6 @@
 
   function compute(p, reportT) {
     const out = [];
-    let maxFull = null;
     for (const it of ITEMS) {
       const pv = p.rows[it.planRow], av = p.rows[it.actRow];
       const plan = planSeries(p.dates, pv);
@@ -227,13 +226,12 @@
       const planAt = dd >= 0 ? (pv[dd] ?? null) : null;
       const actAt = dd >= 0 ? act.pts[act.pts.length - 1].v : null;
       const w = it.wRow ? p.weights[it.wRow] : null;
-      const fullT = plan.fullIdx >= 0 ? p.dates[plan.fullIdx] : null;
-      if (fullT != null && (maxFull == null || fullT > maxFull)) maxFull = fullT;
       out.push({ ...it, plan: plan.pts, actual: act.pts, ddT, planAt, actAt,
                  varV: planAt != null && actAt != null ? actAt - planAt : null, weight: w });
     }
+    // time axis follows the file's own date range (row 1, G -> last date column), 3-week padding each side
     const t0 = p.dates[0] - 3 * WEEK;
-    const t1 = (maxFull != null ? maxFull : p.dates[p.dates.length - 1]) + 6 * WEEK;
+    const t1 = p.dates[p.dates.length - 1] + 3 * WEEK;
     return { items: out, t0, t1, reportT };
   }
 
