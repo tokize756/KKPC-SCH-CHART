@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>國光 KII CCPP — Weekly S-Curve 產生器</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700&display=swap" rel="stylesheet">
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<style>
+  :root { --blue:#1f4e79; --green:#2e8b57; --red:#c00000; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #f4f6f8; color: #222;
+    font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", "Heiti TC", sans-serif;
+  }
+  header { background: var(--blue); color: #fff; padding: 14px 24px; }
+  header h1 { margin: 0; font-size: 20px; font-weight: 700; }
+  header p { margin: 4px 0 0; font-size: 13px; opacity: .85; }
+  main { max-width: 1040px; margin: 0 auto; padding: 18px 16px 40px; }
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+    background: #fff; border: 1px solid #dde2e7; border-radius: 8px; padding: 12px 14px;
+  }
+  #drop {
+    flex: 1 1 320px; border: 2px dashed #9fb3c8; border-radius: 8px; padding: 14px;
+    text-align: center; cursor: pointer; color: #456; font-size: 14px; transition: .15s;
+  }
+  #drop.over { background: #e8f1fa; border-color: var(--blue); }
+  #drop b { color: var(--blue); }
+  #fileName { font-size: 12px; color: #678; margin-top: 4px; word-break: break-all; }
+  label.f { font-size: 14px; display: flex; align-items: center; gap: 6px; }
+  input[type=date] { font: inherit; padding: 5px 8px; border: 1px solid #bbb; border-radius: 6px; }
+  button {
+    font: inherit; font-size: 14px; padding: 8px 16px; border-radius: 6px; border: 0;
+    background: var(--green); color: #fff; cursor: pointer; font-weight: 700;
+  }
+  button.secondary { background: #e9edf1; color: #234; font-weight: 400; }
+  button:disabled { background: #b9c3cc; cursor: not-allowed; }
+  #msg { margin: 10px 2px; font-size: 13px; min-height: 18px; }
+  #msg.err { color: var(--red); }
+  #msg.ok { color: #2c6e49; }
+  .canvasWrap { background: #fff; border: 1px solid #dde2e7; border-radius: 8px; padding: 8px; }
+  canvas { width: 100%; height: auto; display: block; }
+  .placeholder { padding: 80px 20px; text-align: center; color: #8a97a5; font-size: 15px; }
+  table { border-collapse: collapse; margin-top: 16px; background: #fff; font-size: 14px; width: 100%; }
+  th, td { border: 1px solid #d5dbe1; padding: 6px 10px; text-align: right; }
+  th { background: #eef2f6; text-align: center; }
+  td:first-child { text-align: left; }
+  .pos { color: #2c6e49; font-weight: 700; }
+  .neg { color: var(--red); font-weight: 700; }
+  .note { font-size: 12px; color: #7a8692; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>國光 KII CCPP — Weekly S-Curve 產生器</h1>
+  <p>所有資料只在本機瀏覽器內處理，不會上傳。</p>
+</header>
+<main>
+  <div class="toolbar">
+    <div id="drop" tabindex="0">
+      <div>拖曳 Excel (.xlsx) 到這裡，或 <b>點擊選擇檔案</b></div>
+      <div id="fileName"></div>
+      <input type="file" id="file" accept=".xlsx,.xlsm,.xls" hidden>
+    </div>
+    <label class="f">報告日期 <input type="date" id="reportDate"></label>
+    <button class="secondary" id="redraw" disabled>重畫</button>
+    <button id="download" disabled>下載 JPG</button>
+  </div>
+  <div id="msg"></div>
+  <div class="canvasWrap">
+    <div class="placeholder" id="placeholder">尚未載入檔案</div>
+    <canvas id="chart" hidden></canvas>
+  </div>
+  <table id="summary" hidden>
+    <thead><tr><th>項目</th><th>權重</th><th>Data Date</th><th>Plan</th><th>Actual</th><th>Var.</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <div class="note">讀取工作表 All_progress 第 1~12 行（公式的計算值）。Actual 遇到「歸零 / 下降 / 超過報告日期 / 無資料」即停止，最後一個有效週為該項 Data Date。</div>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------- constants ----------
+  const SHEET = 'All_progress';
+  const DAY = 86400000, WEEK = 7 * DAY;
+  const C = { plan: '#1f4e79', actual: '#2e8b57', dd: '#c00000', grid: '#e3e3e3',
+              axis: '#888', text: '#222', sub: '#555', pos: '#2e8b57', neg: '#c00000' };
+  const FONT = '"Noto Sans TC", "Microsoft JhengHei", "PingFang TC", "Heiti TC", sans-serif';
+  const FULL = 0.99999;
+
+  // Row numbers (1-based) per spec
+  const ITEMS = [
+    { key: 'ALL', name: 'Overall',              planRow: 11, actRow: 12, wRow: null },
+    { key: 'E',   name: 'Engineering (E)',      planRow: 3,  actRow: 4,  wRow: 3 },
+    { key: 'P',   name: 'Procurement (P)',      planRow: 5,  actRow: 6,  wRow: 5 },
+    { key: 'C',   name: 'Construction (C)',     planRow: 7,  actRow: 8,  wRow: 7 },
+  ];
+
+  // ---------- state ----------
+  let parsed = null;     // { dates[], rows: {r: values[]}, weights: {r: w} }
+  let fileName = '';
+  let lastResult = null;
+
+  const $ = id => document.getElementById(id);
+  const msg = (t, cls = '') => { const m = $('msg'); m.textContent = t; m.className = cls; };
+
+  // ---------- date helpers (all in UTC day ms) ----------
+  const fmtDate = t => new Date(t).toISOString().slice(0, 10);
+  const fmtYM = t => new Date(t).toISOString().slice(0, 7);
+  const pct = v => (v * 100).toFixed(2) + '%';
+  const sPct = v => { const r = Math.round(v * 10000) / 100; return (r > 0 ? '+' : r < 0 ? '−' : '') + Math.abs(r).toFixed(2) + '%'; };
+
+  function serialToUTC(serial, date1904) {
+    const base = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+    return base + Math.round(serial) * DAY;
+  }
+
+  // ---------- Excel parsing ----------
+  function parseWorkbook(buf) {
+    const wb = XLSX.read(buf, { type: 'array', sheets: [SHEET], sheetRows: 12, cellDates: false });
+    const ws = wb.Sheets[SHEET];
+    if (!ws) throw new Error(`找不到工作表「${SHEET}」`);
+    const date1904 = !!(wb.Workbook && wb.Workbook.WBProps && wb.Workbook.WBProps.date1904);
+    const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+
+    const cell = (r, c) => ws[XLSX.utils.encode_cell({ r: r - 1, c })];
+    const num = (r, c) => {
+      const x = cell(r, c);
+      if (!x || x.t !== 'n' || typeof x.v !== 'number' || !isFinite(x.v)) return null;
+      return x.v;
+    };
+    const dateAt = c => {
+      const x = cell(1, c);
+      if (!x) return null;
+      if (x.t === 'd' && x.v instanceof Date) {
+        const d = x.v; return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+      }
+      if (x.t === 'n' && x.v > 1000) return serialToUTC(x.v, date1904);
+      return null;
+    };
+
+    // Row 1 from column G (index 6) to last date column
+    const G = 6;
+    let lastC = -1;
+    for (let c = G; c <= range.e.c; c++) if (dateAt(c) != null) lastC = c;
+    if (lastC < 0) throw new Error('第 1 行 G 欄起找不到日期');
+
+    const cols = [], dates = [];
+    for (let c = G; c <= lastC; c++) { cols.push(c); dates.push(dateAt(c)); }
+
+    const rows = {};
+    for (const it of ITEMS) for (const r of [it.planRow, it.actRow]) rows[r] = cols.map(c => num(r, c));
+    const weights = {};
+    for (const it of ITEMS) if (it.wRow) weights[it.wRow] = num(it.wRow, 4); // column E
+
+    return { dates, rows, weights };
+  }
+
+  // ---------- data rules ----------
+  function planSeries(dates, vals) {
+    const pts = [];
+    let start = vals.findIndex(v => v != null && v > 0);
+    let fullIdx = -1;
+    if (start < 0) return { pts, fullIdx };
+    for (let i = start; i < vals.length; i++) {
+      const v = vals[i];
+      if (v == null || dates[i] == null) continue;
+      pts.push({ i, t: dates[i], v });
+      if (v >= FULL) { fullIdx = i; break; }
+    }
+    return { pts, fullIdx };
+  }
+
+  // Returns { pts, ddIdx } ; ddIdx = index of the last valid week (data date)
+  function actualSeries(dates, vals, reportT, startIdx) {
+    const pts = [];
+    let prev = null, started = false, ddIdx = -1;
+    const from = Math.max(0, startIdx);
+    for (let i = from; i < vals.length; i++) {
+      const t = dates[i];
+      if (t == null) continue;
+      if (reportT != null && t > reportT) break;               // beyond report date
+      let v = vals[i];
+      if (!started) {
+        // leading part: blank / 0 is treated as 0 until progress begins
+        if (v == null || v <= 0) { pts.push({ i, t, v: 0 }); prev = 0; ddIdx = i; continue; }
+        started = true;
+      } else {
+        if (v == null) break;                                  // no data
+        if (v === 0 && prev > 0) break;                        // dropped to zero
+        if (v < prev) break;                                   // decreased
+      }
+      pts.push({ i, t, v }); prev = v; ddIdx = i;
+    }
+    return { pts, ddIdx };
+  }
+
+  function lastValidActualDate(p) {
+    // used when filename has no date: latest data date over all items with no date limit
+    let best = null;
+    for (const it of ITEMS) {
+      const pl = planSeries(p.dates, p.rows[it.planRow]);
+      const start = pl.pts.length ? pl.pts[0].i : 0;
+      const a = actualSeries(p.dates, p.rows[it.actRow], null, start);
+      if (a.ddIdx >= 0 && a.pts.some(q => q.v > 0)) {
+        const t = p.dates[a.ddIdx]; if (best == null || t > best) best = t;
+      }
+    }
+    return best;
+  }
+
+  function compute(p, reportT) {
+    const out = [];
+    let maxFull = null;
+    for (const it of ITEMS) {
+      const pv = p.rows[it.planRow], av = p.rows[it.actRow];
+      const plan = planSeries(p.dates, pv);
+      const start = plan.pts.length ? plan.pts[0].i : 0;
+      const act = actualSeries(p.dates, av, reportT, start);
+      const dd = act.ddIdx;
+      const ddT = dd >= 0 ? p.dates[dd] : null;
+      const planAt = dd >= 0 ? (pv[dd] ?? null) : null;
+      const actAt = dd >= 0 ? act.pts[act.pts.length - 1].v : null;
+      const w = it.wRow ? p.weights[it.wRow] : null;
+      const fullT = plan.fullIdx >= 0 ? p.dates[plan.fullIdx] : null;
+      if (fullT != null && (maxFull == null || fullT > maxFull)) maxFull = fullT;
+      out.push({ ...it, plan: plan.pts, actual: act.pts, ddT, planAt, actAt,
+                 varV: planAt != null && actAt != null ? actAt - planAt : null, weight: w });
+    }
+    const t0 = p.dates[0] - 3 * WEEK;
+    const t1 = (maxFull != null ? maxFull : p.dates[p.dates.length - 1]) + 6 * WEEK;
+    return { items: out, t0, t1, reportT };
+  }
+
+  // ---------- drawing ----------
+  const W = 1950, TITLE_H = 120, SUB_H = 560, BOTTOM_PAD = 30;
+  const M = { l: 120, r: 60, t: 66, b: 64 };   // per-subplot plot margins
+
+  function font(size, bold) { return `${bold ? '700 ' : '400 '}${size}px ${FONT}`; }
+
+  function draw(res) {
+    const cv = $('chart');
+    const H = TITLE_H + SUB_H * res.items.length + BOTTOM_PAD;
+    cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+
+    // main title
+    g.fillStyle = C.text; g.textBaseline = 'middle'; g.textAlign = 'center';
+    g.font = font(42, true);
+    g.fillText(`國光 KII CCPP — Weekly S-Curve  (Report ${fmtDate(res.reportT)})`, W / 2, TITLE_H / 2 + 8);
+
+    res.items.forEach((it, k) => drawSub(g, it, res, TITLE_H + k * SUB_H));
+    return cv;
+  }
+
+  function drawSub(g, it, res, top) {
+    const L = M.l, R = W - M.r, T = top + M.t, B = top + SUB_H - M.b;
+    const xs = t => L + (t - res.t0) / (res.t1 - res.t0) * (R - L);
+    const ys = v => B - (v * 100) / 105 * (B - T);
+
+    // subplot title (left, bold)
+    g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillStyle = C.text;
+    g.font = font(30, true);
+    let title = it.name;
+    if (it.wRow && it.weight != null) title += `  (W.T. ${(it.weight * 100).toFixed(2)}%)`;
+    g.fillText(title, L, T - 18);
+
+    // grid: y every 10%, labels every 20%
+    g.lineWidth = 1;
+    for (let p = 0; p <= 100; p += 10) {
+      const y = Math.round(ys(p / 100)) + 0.5;
+      g.strokeStyle = C.grid; g.beginPath(); g.moveTo(L, y); g.lineTo(R, y); g.stroke();
+      if (p % 20 === 0) {
+        g.fillStyle = C.sub; g.font = font(20); g.textAlign = 'right'; g.textBaseline = 'middle';
+        g.fillText(p + '%', L - 12, y);
+      }
+    }
+    // x quarterly ticks (Jan/Apr/Jul/Oct)
+    const d0 = new Date(res.t0);
+    let y = d0.getUTCFullYear(), m = d0.getUTCMonth();
+    m = m - (m % 3); // snap to quarter start
+    for (;;) {
+      const t = Date.UTC(y, m, 1);
+      if (t > res.t1) break;
+      if (t >= res.t0) {
+        const x = Math.round(xs(t)) + 0.5;
+        g.strokeStyle = C.grid; g.beginPath(); g.moveTo(x, T); g.lineTo(x, B); g.stroke();
+        g.strokeStyle = C.axis; g.beginPath(); g.moveTo(x, B); g.lineTo(x, B + 7); g.stroke();
+        g.fillStyle = C.sub; g.font = font(20); g.textAlign = 'center'; g.textBaseline = 'top';
+        g.fillText(fmtYM(t), x, B + 12);
+      }
+      m += 3; if (m >= 12) { m -= 12; y++; }
+    }
+    // frame
+    g.strokeStyle = C.axis; g.lineWidth = 1.2; g.strokeRect(L + 0.5, T + 0.5, R - L, B - T);
+
+    // y-axis label
+    g.save(); g.translate(L - 82, (T + B) / 2); g.rotate(-Math.PI / 2);
+    g.fillStyle = C.sub; g.font = font(21); g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('Cumulative (%)', 0, 0); g.restore();
+
+    // clip to plot area for lines
+    g.save(); g.beginPath(); g.rect(L, T, R - L, B - T); g.clip();
+    const line = (pts, color, w) => {
+      if (!pts.length) return;
+      g.strokeStyle = color; g.lineWidth = w; g.lineJoin = 'round'; g.lineCap = 'round';
+      g.beginPath();
+      pts.forEach((p, i) => { const X = xs(p.t), Y = ys(p.v); i ? g.lineTo(X, Y) : g.moveTo(X, Y); });
+      g.stroke();
+    };
+    line(it.plan, C.plan, 2.2);
+    line(it.actual, C.actual, 2.8);
+
+    // data date line
+    if (it.ddT != null) {
+      const x = Math.round(xs(it.ddT)) + 0.5;
+      g.strokeStyle = C.dd; g.lineWidth = 1.8; g.setLineDash([9, 6]);
+      g.beginPath(); g.moveTo(x, T); g.lineTo(x, B); g.stroke(); g.setLineDash([]);
+    }
+    // last actual point
+    if (it.actual.length) {
+      const p = it.actual[it.actual.length - 1];
+      g.fillStyle = C.actual; g.strokeStyle = '#fff'; g.lineWidth = 2;
+      g.beginPath(); g.arc(xs(p.t), ys(p.v), 7, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+    g.restore();
+
+    // legend (top-left inside plot)
+    {
+      const lx = L + 18, ly = T + 16, lw = 190, lh = 78;
+      g.fillStyle = 'rgba(255,255,255,0.92)'; g.strokeStyle = '#cfcfcf'; g.lineWidth = 1;
+      g.fillRect(lx, ly, lw, lh); g.strokeRect(lx + 0.5, ly + 0.5, lw, lh);
+      const row = (yy, color, w, label) => {
+        g.strokeStyle = color; g.lineWidth = w; g.beginPath(); g.moveTo(lx + 16, yy); g.lineTo(lx + 66, yy); g.stroke();
+        g.fillStyle = C.text; g.font = font(21); g.textAlign = 'left'; g.textBaseline = 'middle';
+        g.fillText(label, lx + 80, yy);
+      };
+      row(ly + 24, C.plan, 2.2 * 1.3, 'Plan');
+      row(ly + 54, C.actual, 2.8 * 1.3, 'Actual');
+    }
+
+    // data-date label box
+    if (it.ddT != null && it.actAt != null) {
+      const rows = [[fmtDate(it.ddT), ''], ['Plan', pct(it.planAt ?? 0)], ['Actual', pct(it.actAt)],
+                    ['Var.', it.varV != null ? sPct(it.varV) : '—']];
+      g.font = font(21, true);
+      const pad = 12, lh = 28, gap = 18;
+      const kw = Math.max(...rows.slice(1).map(r => g.measureText(r[0]).width));
+      const vw = Math.max(...rows.slice(1).map(r => g.measureText(r[1]).width));
+      const bw = Math.max(kw + gap + vw, g.measureText(rows[0][0]).width) + pad * 2;
+      const bh = rows.length * lh + pad * 2 - 6;
+      const px = xs(it.ddT), py = ys(it.actAt);
+      let bx = px + 18, by;
+      if (it.actAt > 0.7) by = py + 22;          // lower-right
+      else by = py - bh - 22;                    // upper-right
+      if (bx + bw > R - 6) bx = px - 18 - bw;    // flip left if hitting the right edge
+      by = Math.min(Math.max(by, T + 6), B - bh - 6);
+      bx = Math.min(Math.max(bx, L + 6), R - bw - 6);
+      const pos = (it.varV ?? 0) >= 0;
+      g.fillStyle = 'rgba(255,255,255,0.96)'; g.strokeStyle = pos ? C.pos : C.neg; g.lineWidth = 2.4;
+      roundRect(g, bx, by, bw, bh, 6); g.fill(); g.stroke();
+      g.textAlign = 'left'; g.textBaseline = 'top';
+      rows.forEach(([k, v], i) => {
+        g.fillStyle = i === 0 ? C.dd : i === 3 ? (pos ? C.pos : C.neg) : C.text;
+        g.font = font(21, i === 0 || i === 3);
+        g.textAlign = 'left'; g.fillText(k, bx + pad, by + pad + i * lh);
+        if (v) { g.textAlign = 'right'; g.fillText(v, bx + bw - pad, by + pad + i * lh); }
+      });
+    }
+  }
+
+  function roundRect(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+  }
+
+  // ---------- summary table ----------
+  function renderTable(res) {
+    const tb = $('summary').querySelector('tbody');
+    tb.innerHTML = '';
+    for (const it of res.items) {
+      const tr = document.createElement('tr');
+      const v = it.varV;
+      tr.innerHTML = `<td>${it.name}</td>
+        <td>${it.weight != null ? (it.weight * 100).toFixed(2) + '%' : '—'}</td>
+        <td style="text-align:center">${it.ddT != null ? fmtDate(it.ddT) : '—'}</td>
+        <td>${it.planAt != null ? pct(it.planAt) : '—'}</td>
+        <td>${it.actAt != null ? pct(it.actAt) : '—'}</td>
+        <td class="${v == null ? '' : v >= 0 ? 'pos' : 'neg'}">${v != null ? sPct(v) : '—'}</td>`;
+      tb.appendChild(tr);
+    }
+    $('summary').hidden = false;
+  }
+
+  // ---------- flow ----------
+  async function render() {
+    if (!parsed) return;
+    const dv = $('reportDate').value;
+    if (!dv) { msg('請輸入報告日期', 'err'); return; }
+    const [yy, mm, dd] = dv.split('-').map(Number);
+    const reportT = Date.UTC(yy, mm - 1, dd);
+    try { await document.fonts.load(font(30, true)); await document.fonts.load(font(20)); } catch (e) {}
+    lastResult = compute(parsed, reportT);
+    draw(lastResult);
+    $('placeholder').hidden = true; $('chart').hidden = false;
+    renderTable(lastResult);
+    $('download').disabled = false; $('redraw').disabled = false;
+    msg(`已載入 ${fileName}，報告日期 ${dv}`, 'ok');
+  }
+
+  async function loadFile(file) {
+    if (!file) return;
+    if (typeof XLSX === 'undefined') { msg('SheetJS 函式庫載入失敗（需要網路連線載入 CDN）', 'err'); return; }
+    fileName = file.name;
+    $('fileName').textContent = file.name;
+    msg('讀取中…');
+    try {
+      const buf = await file.arrayBuffer();
+      parsed = parseWorkbook(buf);
+    } catch (e) {
+      parsed = null; msg('讀取失敗：' + e.message, 'err'); console.error(e); return;
+    }
+    // report date: 8 digits in file name, else last valid actual week
+    let rd = null;
+    const mt = file.name.match(/(?:^|\D)(\d{4})(\d{2})(\d{2})(?!\d)/);
+    if (mt) {
+      const t = Date.UTC(+mt[1], +mt[2] - 1, +mt[3]);
+      const d = new Date(t);
+      if (d.getUTCFullYear() === +mt[1] && d.getUTCMonth() === +mt[2] - 1 && d.getUTCDate() === +mt[3]) rd = t;
+    }
+    if (rd == null) rd = lastValidActualDate(parsed);
+    if (rd == null) rd = parsed.dates[parsed.dates.length - 1];
+    $('reportDate').value = fmtDate(rd);
+    await render();
+  }
+
+  function download() {
+    if (!lastResult) return;
+    const url = $('chart').toDataURL('image/jpeg', 0.92);
+    const a = document.createElement('a');
+    a.href = url; a.download = `KII_SCurve_${fmtDate(lastResult.reportT).replace(/-/g, '')}.jpg`;
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
+  // ---------- events ----------
+  const drop = $('drop'), input = $('file');
+  drop.addEventListener('click', () => input.click());
+  drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') input.click(); });
+  input.addEventListener('change', () => { loadFile(input.files[0]); input.value = ''; });
+  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', e => loadFile(e.dataTransfer.files[0]));
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('drop', e => e.preventDefault());
+  $('reportDate').addEventListener('change', render);
+  $('redraw').addEventListener('click', render);
+  $('download').addEventListener('click', download);
+})();
+</script>
+</body>
+</html>
