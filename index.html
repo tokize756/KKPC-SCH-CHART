@@ -260,7 +260,7 @@
   function drawSub(g, it, res, top) {
     const L = M.l, R = W - M.r, T = top + M.t, B = top + SUB_H - M.b;
     const xs = t => L + (t - res.t0) / (res.t1 - res.t0) * (R - L);
-    const ys = v => B - (v * 100) / 105 * (B - T);
+    const ys = v => B - Math.min(v, 1) * (B - T);
 
     // subplot title (left, bold)
     g.textAlign = 'left'; g.textBaseline = 'alphabetic'; g.fillStyle = C.text;
