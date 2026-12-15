@@ -162,16 +162,19 @@
   }
 
   // ---------- data rules ----------
+  // Plan: from the first week > 0 through the last week of row 1.
+  // Once the plan has reached 100%, later blank / #N/A weeks are carried at 100%.
   function planSeries(dates, vals) {
     const pts = [];
     let start = vals.findIndex(v => v != null && v > 0);
     let fullIdx = -1;
     if (start < 0) return { pts, fullIdx };
     for (let i = start; i < vals.length; i++) {
-      const v = vals[i];
-      if (v == null || dates[i] == null) continue;
+      if (dates[i] == null) continue;
+      let v = vals[i];
+      if (v == null) { if (fullIdx < 0) continue; v = 1; }
       pts.push({ i, t: dates[i], v });
-      if (v >= FULL) { fullIdx = i; break; }
+      if (v >= FULL && fullIdx < 0) fullIdx = i;
     }
     return { pts, fullIdx };
   }
@@ -304,7 +307,7 @@
     g.fillText('Cumulative (%)', 0, 0); g.restore();
 
     // clip to plot area for lines
-    g.save(); g.beginPath(); g.rect(L, T, R - L, B - T); g.clip();
+    g.save(); g.beginPath(); g.rect(L, T - 6, R - L, B - T + 12); g.clip();
     const line = (pts, color, w) => {
       if (!pts.length) return;
       g.strokeStyle = color; g.lineWidth = w; g.lineJoin = 'round'; g.lineCap = 'round';
